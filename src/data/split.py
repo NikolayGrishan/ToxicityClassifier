@@ -48,9 +48,9 @@ def split_dataset():
     )
 
     # 6. Сохраняем выборки в CSV
-    train.to_csv(output_dir / "train.csv", index=False, encoding="utf-8-sig")
-    validation.to_csv(output_dir / "validation.csv", index=False, encoding="utf-8-sig")
-    test.to_csv(output_dir / "test.csv", index=False, encoding="utf-8-sig")
+    train.to_csv(output_dir / "train.csv", index=False, encoding="utf-8")
+    validation.to_csv(output_dir / "validation.csv", index=False, encoding="utf-8")
+    test.to_csv(output_dir / "test.csv", index=False, encoding="utf-8")
 
     # 7. Выводим размеры выборок
     print("\nРазмеры выборок:")
@@ -69,3 +69,6 @@ def split_dataset():
         print(dataset["toxic"].value_counts().sort_index())
 
     print("\nВсе три выборки успешно сохранены!")
+
+if __name__ == "__main__":
+    split_dataset()
