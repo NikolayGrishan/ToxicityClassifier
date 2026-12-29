@@ -1,9 +1,9 @@
 """Local CPU inference for RuBERT 9.0."""
 from functools import lru_cache
-from pathlib import Path
 from typing import TypedDict
-import os
 import math
+
+from .model_download import ensure_model
 
 
 class Prediction(TypedDict):
@@ -21,11 +21,7 @@ def _decision(p: float, threshold: float) -> Prediction:
 
 @lru_cache(maxsize=1)
 def _load():
-    default = Path(__file__).resolve().parents[2] / "models" / "rubert-v9"
-    path = Path(os.getenv("TOXIC_V9_DIR", default))
-    for file in ("config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"):
-        if not (path / file).is_file():
-            raise FileNotFoundError(f"Не найден файл модели 9.0: {path / file}")
+    path = ensure_model()
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)

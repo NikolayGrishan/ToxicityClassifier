@@ -1,0 +1,50 @@
+{
+  "tag": "v0.9.0-rc.1",
+  "asset": "rubert-v9.zip",
+  "archive": {
+    "size": 716688245,
+    "sha256": "e5730f2314446834da44470c7b844f3e5573a2a10efdc0ef594ed6fc175b7991"
+  },
+  "files": {
+    "config.json": {
+      "size": 1245,
+      "sha256": "b5a3d2a9e4a276d9b4b3cbd1c6314423c5de6f664e5b85472e5826729c8e7975"
+    },
+    "model.safetensors": {
+      "size": 711443584,
+      "sha256": "bd7daa8d2ac52846c7b188711fc117da44d3beba21d5754d59ea37c30c603016"
+    },
+    "special_tokens_map.json": {
+      "size": 132,
+      "sha256": "3c3507f36dff57bce437223db3b3081d1e2b52ec3e56ee55438193ecb2c94dd6"
+    },
+    "tokenizer.json": {
+      "size": 3573819,
+      "sha256": "ac0404bc7c2e1a3018fed17a01d841754711a468c22ef4fc622c179961987d30"
+    },
+    "tokenizer_config.json": {
+      "size": 1389,
+      "sha256": "4b4fb293ea583a3339eaa42fe84e7b59e3efd806ab996a2f54671d0af3064d0f"
+    },
+    "vocab.txt": {
+      "size": 1649718,
+      "sha256": "78106a3d3ae8600d1ba573b967b9bb731d2c2282957cbc6e26ab20935c3da02b"
+    },
+    "LICENSE-APACHE-2.0.txt": {
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "NOTICE.txt": {
+      "size": 1440,
+      "sha256": "2063c98b70b4ee2ab59ab4cb2e05835e65783db7a580bbfa671874f3ccd88f9f"
+    },
+    "MODEL_CARD.md": {
+      "size": 2231,
+      "sha256": "60c8d407d16c5470ef6645046fc14eecb34df6adfd17a65c8c4ac2899e9b1e22"
+    },
+    "THIRD_PARTY_LICENSES.md": {
+      "size": 2221,
+      "sha256": "e3e10d10aec25211c37b48df5c3bed9f3b42c03d9fd6eccbb6c3a384f4167995"
+    }
+  }
+}
