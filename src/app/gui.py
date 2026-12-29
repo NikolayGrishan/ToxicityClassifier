@@ -1084,6 +1084,19 @@ def run():
                     )
 
                 elif event == "error":
+                    # Не оставляем предыдущие результаты после ошибки
+                    # одиночной проверки: они больше не относятся
+                    # к текущей операции.
+                    results_history.clear()
+
+                    for item_id in results_table.get_children():
+                        results_table.delete(item_id)
+
+                    checked_count.configure(text="0")
+                    toxic_count.configure(text="0")
+                    skipped_count.configure(text="0")
+                    export_button.configure(state="disabled")
+
                     result_text.configure(
                         text="Не удалось выполнить анализ.",
                         text_color=COLORS["danger"]
