@@ -21,6 +21,14 @@ class TrainingTests(unittest.TestCase):
                 "text,toxic\nСпасибо уникально,0\nПросто хам уникально,1", encoding="utf8")
             output = root / "models"
             train_models(root, output)
+            grid = pd.read_csv(output / "regularization.csv")
+            self.assertEqual(len(grid), 28)
+            self.assertIn(15, grid.C.values)
+            self.assertEqual(grid.threshold.nunique(), 1)
+            winner = grid.sort_values(["f1", "recall", "C"], ascending=[False, False, True]).iloc[0]
+            saved = joblib.load(output / "classifier.joblib")
+            self.assertAlmostEqual(saved["pipeline"]["model"].alpha, 1 / winner.C)
+            self.assertEqual(saved["threshold"], winner.threshold)
             self.assertEqual(len(pd.read_csv(output / "validation_metrics.csv")), 18)
             for name in ("classifier", "baseline"):
                 path = output / f"{name}.joblib"

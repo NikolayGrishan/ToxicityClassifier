@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 import joblib
+from sklearn.base import clone
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
@@ -42,6 +43,32 @@ def scores(labels, probabilities, threshold):
                 precision=precision, recall=recall, f1=f1)
 
 
+REGULARIZATION_GRID = (
+    .001, .003, .01, .03, .05, .1, .2, .3, .5, .75, 1, 1.5, 2, 3,
+    4, 5, 7.5, 10, 15, 20, 30, 50, 75, 100, 200, 300, 500, 1000,
+)
+
+
+def refine_classifier(pipeline, train, valid, threshold, output):
+    """При выбранном пороге уточнить C без повторного обучения словаря."""
+    features = pipeline["tfidf"]
+    x_train = features.transform(train.text)
+    x_valid = features.transform(valid.text)
+    rows = []
+    best_rank = None
+    with threadpool_limits(limits=1, user_api="blas"):
+        for c in REGULARIZATION_GRID:
+            model = clone(pipeline["model"]).set_params(alpha=1 / c)
+            model.fit(x_train, train.toxic)
+            row = scores(valid.toxic, model.predict_proba(x_valid)[:, 1], threshold)
+            rows.append(dict(C=c, **row))
+            rank = (row["f1"], row["recall"], -c)
+            if best_rank is None or rank > best_rank:
+                best_rank, winner = rank, model
+    pd.DataFrame(rows).to_csv(output / "regularization.csv", index=False)
+    return pipeline.set_params(model=winner)
+
+
 def train_models(directory, output):
     train, valid = load_training_data(directory)
     output = Path(output)
@@ -72,6 +99,12 @@ def train_models(directory, output):
         selected = max(trials, key=lambda x: (
             x["f1"], x["recall"], -abs(round(x["threshold"] * 100) - 50)
         ))
+        if name == "classifier":
+            pipeline = refine_classifier(pipeline, train, valid, selected["threshold"], output)
+            model = pipeline["model"]
+            selected.update(params=f"C={1 / model.alpha}, weight={model.class_weight}",
+                            **scores(valid.toxic, pipeline.predict_proba(valid.text)[:, 1],
+                                     selected["threshold"]))
         print(selected)
         joblib.dump({"pipeline": pipeline, "threshold": selected["threshold"]},
                     output / f"{name}.joblib", compress=3)
