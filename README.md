@@ -4,12 +4,18 @@
 
 Для классификации нужен локальный файл модели. Данные и обученные модели в Git не входят. Текст обрабатывается локально.
 
+## Выбор модели
+
+Интерфейс Tkinter использует логистическую регрессию. Для проверки через Python доступен также [RuBERT 9.0](docs/rubert.md) с автоматической загрузкой весов при первом вызове. Для него не нужны обучающие CSV или видеокарта.
+
+[Сравнение моделей на валидационной выборке](docs/rubert.md#результаты) включает точность, полноту и F1.
+
 ## Запуск в Windows
 
 Для Windows используйте Python 3.14 с Tkinter. Установите зависимости в виртуальное окружение.
 
 ~~~powershell
-git clone https://github.com/NikolayGrishan/ToxicityClassifier.git
+git clone --branch v0.9.0-rc.1 https://github.com/NikolayGrishan/ToxicityClassifier.git
 cd ToxicityClassifier
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -22,7 +28,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m src.ml.train --output models
 ~~~
 
-По умолчанию приложение использует models/classifier.joblib. Переменная окружения TOXIC_MODEL позволяет выбрать другой локальный файл. Загружайте только доверенные модели. Перезапустите приложение после замены файла. В validation_metrics.csv сохраняются результаты настройки при пороге 0,5, в thresholds.csv — сравнение порогов.
+По умолчанию приложение использует models/classifier.joblib. Переменная окружения TOXIC_MODEL позволяет выбрать другой локальный файл. Загружайте только доверенные модели. Перезапустите приложение после замены файла. В validation_metrics.csv сохраняются результаты настройки при пороге 0,5, в thresholds.csv — сравнение порогов. Файл `regularization.csv` содержит результаты уточнения параметра C при выбранном пороге.
 
 ## Устройство приложения
 
