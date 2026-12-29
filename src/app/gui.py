@@ -2,6 +2,7 @@ import customtkinter as ctk
 
 import queue
 import threading
+from pathlib import Path
 
 from tkinter import filedialog, messagebox, ttk
 
@@ -34,6 +35,10 @@ def run():
 
     # История результатов проверки комментариев
     results_history = []
+
+    # Путь к исходному файлу текущей истории результатов.
+    # Нужен, чтобы запретить экспорт поверх входного файла.
+    current_input_path = None
 
 
     # Загрузка модели в отдельном потоке
@@ -452,6 +457,8 @@ def run():
 
     # Выбор файла и запуск пакетной проверки.
     def open_file():
+        nonlocal current_input_path
+
         path = filedialog.askopenfilename(
             title="Выберите файл для проверки",
             filetypes=[
@@ -468,6 +475,7 @@ def run():
 
         # Для нового файла начинаем отдельную историю результатов.
         clear()
+        current_input_path = Path(path).resolve()
 
         check_button.configure(state="disabled")
         open_button.configure(state="disabled")
@@ -506,11 +514,12 @@ def run():
     open_button.pack(side="left", padx=(0, 8))
 
     # Сохранение текущих результатов в Excel.
+
     def export_current_results():
         if not results_history:
             messagebox.showwarning(
                 "Нет результатов",
-                "Сначала выполните проверку комментариев или файла."
+                "Сначала выполните проверку комментариев."
             )
             return
 
@@ -518,25 +527,55 @@ def run():
             title="Сохранить результаты в Excel",
             defaultextension=".xlsx",
             filetypes=[("Книга Excel", "*.xlsx")],
-            initialfile="toxicity_results.xlsx"
+            initialfile="toxicity_results.xlsx",
+            confirmoverwrite=False
         )
+
         if not path:
             return
 
         try:
-            saved_path = export_results(results_history, path)
+            destination_path = Path(path).resolve()
+        except OSError as error:
+            messagebox.showerror("Ошибка экспорта", str(error))
+            return
+
+        # Защита исходного файла
+        if current_input_path is not None:
+            if destination_path == current_input_path:
+                messagebox.showerror(
+                    "Нельзя перезаписать исходный файл",
+                    "Выберите другое имя или другую папку для сохранения. "
+                    "Исходный файл с комментариями не будет изменён."
+                )
+                return
+
+        # Подтверждение замены другого существующего файла
+        if destination_path.exists():
+            replace = messagebox.askyesno(
+                "Подтверждение сохранения",
+                f"Файл {destination_path.name} уже существует. "
+                "Заменить его?"
+            )
+            if not replace:
+                return
+
+        try:
+            saved_path = export_results(results_history, str(destination_path))
         except (ExportError, OSError, ValueError) as error:
             messagebox.showerror("Ошибка экспорта", str(error))
             return
 
         status.configure(
-            text=f"●  Результаты сохранены: {saved_path.name}",
+            text=f"● Результаты сохранены: {saved_path.name}",
             text_color="#16A36A"
         )
+
         messagebox.showinfo(
             "Экспорт завершён",
             f"Результаты сохранены в файл:\n{saved_path}"
         )
+
 
     export_button = ctk.CTkButton(
         buttons,
@@ -555,9 +594,11 @@ def run():
 
     # Очистка интерфейса
     def clear():
+        nonlocal current_input_path
 
-        # Очищаем историю результатов
+        # Очищаем историю результатов и связанный с ней исходный файл.
         results_history.clear()
+        current_input_path = None
 
         comment_field.delete("1.0", "end")
 
@@ -919,6 +960,8 @@ def run():
 
         # Обработка результатов проверки комментариев
     def check_prediction_queue():
+        nonlocal current_input_path
+
         processed_messages = 0
         max_messages_per_tick = 4
         try:
@@ -1058,6 +1101,7 @@ def run():
                 elif event == "file_error":
                     # Не оставляем частичные результаты неудачной обработки файла.
                     results_history.clear()
+                    current_input_path = None
                     for item_id in results_table.get_children():
                         results_table.delete(item_id)
                     checked_count.configure(text="0")
@@ -1088,6 +1132,7 @@ def run():
                     # одиночной проверки: они больше не относятся
                     # к текущей операции.
                     results_history.clear()
+                    current_input_path = None
 
                     for item_id in results_table.get_children():
                         results_table.delete(item_id)
