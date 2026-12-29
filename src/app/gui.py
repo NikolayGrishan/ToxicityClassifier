@@ -12,7 +12,7 @@ def run():
     ttk.Label(panel, text="Комментарий").pack(anchor="w")
     field = tk.Text(panel, width=60, height=7, wrap="word")
     field.pack(fill="both", expand=True, pady=10)
-    status = tk.StringVar(value="Прототип. Модель ещё не подключена.")
+    status = tk.StringVar(value="Введите комментарий и нажмите «Проверить».")
 
     def check():
         try:
