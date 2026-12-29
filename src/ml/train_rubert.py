@@ -19,8 +19,9 @@ BATCH_SIZE = 32
 THRESHOLD = 0.4
 
 
-def encode(tokenizer, texts, device):
-    return tokenizer(list(texts), truncation=True, max_length=MAX_LENGTH,
+def encode(tokenizer, texts, device, lowercase=False):
+    prepared = [text.lower() if lowercase else text for text in texts]
+    return tokenizer(prepared, truncation=True, max_length=MAX_LENGTH,
                      padding="max_length", return_tensors="pt").input_ids.to(device)
 
 
@@ -42,7 +43,7 @@ def evaluate(model, tokens, labels, pad_id):
     return dict(f1=2 * tp / max(1, 2 * tp + fp + fn), fp=fp, fn=fn)
 
 
-def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42, paired=False):
+def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42, paired=False, lowercase=False):
     if epochs < 1:
         raise ValueError("Нужна хотя бы одна эпоха")
     source = Path(pretrained).resolve(strict=True)
@@ -61,15 +62,16 @@ def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42, paired=False):
     model.config.label2id = {"neutral": 0, "toxic": 1}
     model.config.threshold = THRESHOLD
     model.config.max_input_tokens = MAX_LENGTH
-    x = encode(tokenizer, training.text, device)
+    model.config.case_mode = "lower" if lowercase else "original"
+    x = encode(tokenizer, training.text, device, lowercase)
     y = torch.tensor(training.toxic.tolist(), dtype=torch.long, device=device)
-    valid = encode(tokenizer, validation.text, device)
+    valid = encode(tokenizer, validation.text, device, lowercase)
     labels = torch.tensor(validation.toxic.tolist(), dtype=torch.long, device=device)
     if paired:
         pairs = generate_pairs([*training.text, *validation.text])
         if not pairs:
             raise ValueError("Нет независимых пар для обучения")
-        pair_x = encode(tokenizer, [t for a, b, _ in pairs for t in (a, b)], device)
+        pair_x = encode(tokenizer, [t for a, b, _ in pairs for t in (a, b)], device, lowercase)
         pair_y = torch.tensor([label for _, _, label in pairs], device=device).repeat_interleave(2)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-5, weight_decay=0.01, fused=cuda)
     steps = epochs * ((len(y) + BATCH_SIZE - 1) // BATCH_SIZE)
@@ -121,4 +123,5 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--paired", action="store_true", help="Добавить пары с местоимениями")
+    parser.add_argument("--lowercase", action="store_true", help="Переводить текст в нижний регистр")
     train(**vars(parser.parse_args()))
