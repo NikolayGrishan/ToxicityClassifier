@@ -1,6 +1,13 @@
-
 import customtkinter as ctk
-from tkinter import filedialog
+
+import queue
+import threading
+
+from tkinter import filedialog, messagebox, ttk
+
+from src.ml.model_download import ensure_model, ModelError
+from src.ml.predict_v9 import predict, predict_many
+from src.app.file_reader import read_comments, FileReadError
 
 
 COLORS = {
@@ -18,13 +25,121 @@ COLORS = {
 
 
 def run():
+    # Очередь для обмена данными между потоками
+    model_queue = queue.Queue()
+
+    # Очередь для передачи результатов анализа в главный поток
+    prediction_queue = queue.Queue()
+
+    # История результатов проверки комментариев
+    results_history = []
+
+
+    # Загрузка модели в отдельном потоке
+    def load_model_worker(archive=None):
+        try:
+            def report_progress(downloaded, total):
+                model_queue.put(("progress", downloaded, total))
+
+            ensure_model(
+                progress_callback=report_progress,
+                archive=archive
+            )
+
+            # Загружаем модель в память и проверяем её готовность
+            from src.ml.predict_v9 import _load
+            _load()
+
+            model_queue.put(("ready", None))
+
+        except Exception as error:
+            model_queue.put(("error", str(error)))
+
+        # Проверка комментария в отдельном потоке
+    def prediction_worker(comment):
+
+        try:
+            result = predict(comment)
+
+            prediction_queue.put(("success", comment, result))
+
+        except Exception as error:
+            prediction_queue.put(("error", str(error)))
+
+    # Чтение файла и пакетная проверка комментариев в отдельном потоке.
+    def file_prediction_worker(file_path):
+        try:
+            file_result = read_comments(file_path)
+            records = file_result["records"]
+
+            if not records:
+                raise FileReadError(
+                    "В выбранном файле не найдено непустых комментариев."
+                )
+
+            total = len(records)
+
+            for start in range(0, total, 32):
+                batch = records[start:start + 32]
+                texts = [record["text"] for record in batch]
+                predictions = predict_many(texts)
+
+                prediction_queue.put((
+                    "file_batch",
+                    batch,
+                    predictions,
+                    total
+                ))
+
+            prediction_queue.put((
+                "file_done",
+                total,
+                file_result["skipped"],
+                file_path
+            ))
+
+        except Exception as error:
+            prediction_queue.put(("file_error", str(error)))
+
+    # Запуск проверки комментария
+    def check_comment():
+        comment = comment_field.get("1.0", "end").strip()
+
+        if not comment:
+            messagebox.showwarning(
+                "Пустой комментарий",
+                "Введите текст комментария для проверки."
+            )
+            return
+
+        check_button.configure(state="disabled")
+        open_button.configure(state="disabled")
+        clear_button.configure(state="disabled")
+
+        result_text.configure(
+            text="Выполняется анализ комментария...",
+            text_color=COLORS["muted"]
+        )
+
+        status.configure(
+            text="●  Анализ комментария...",
+            text_color=COLORS["primary"]
+        )
+
+        worker = threading.Thread(
+            target=prediction_worker,
+            args=(comment,),
+            daemon=True
+        )
+        worker.start()
+
     ctk.set_appearance_mode("light")
     ctk.set_default_color_theme("blue")
 
     root = ctk.CTk()
     root.title("Toxic — интеллектуальная модерация")
-    root.geometry("1150x760+100+80")
-    root.minsize(900, 600)
+    root.geometry("1350x900+50+30")
+    root.minsize(1100, 750)
     root.resizable(True, True)
     root.configure(fg_color=COLORS["background"])
 
@@ -144,7 +259,7 @@ def run():
     )
 
     content.grid_columnconfigure(0, weight=1)
-    content.grid_rowconfigure(5, weight=1)
+    content.grid_rowconfigure(5, weight=1, minsize=120)
 
     # Заголовок
     header = ctk.CTkFrame(
@@ -329,12 +444,12 @@ def run():
         fg_color=COLORS["primary"],
         hover_color=COLORS["primary_hover"],
         font=("Segoe UI", 12, "bold"),
-        state="disabled"
+        state="disabled",
+        command=check_comment
     )
     check_button.pack(side="left", padx=(0, 8))
 
-    # Выбор файла пока только открывает диалог.
-    # Чтение и обработка будут реализованы на следующих этапах.
+    # Выбор файла и запуск пакетной проверки.
     def open_file():
         path = filedialog.askopenfilename(
             title="Выберите файл для проверки",
@@ -347,12 +462,32 @@ def run():
             ]
         )
 
-        if path:
-            selected_name = path.replace("\\", "/").split("/")[-1]
-            status.configure(
-                text=f"●  Выбран файл: {selected_name}. Обработка пока не подключена.",
-                text_color=COLORS["muted"]
-            )
+        if not path:
+            return
+
+        # Для нового файла начинаем отдельную историю результатов.
+        clear()
+
+        check_button.configure(state="disabled")
+        open_button.configure(state="disabled")
+        clear_button.configure(state="disabled")
+
+        selected_name = path.replace("\\\\", "/").split("/")[-1]
+        result_text.configure(
+            text=f"Чтение и анализ файла: {selected_name}",
+            text_color=COLORS["muted"]
+        )
+        status.configure(
+            text=f"●  Обработка файла: {selected_name}",
+            text_color=COLORS["primary"]
+        )
+
+        worker = threading.Thread(
+            target=file_prediction_worker,
+            args=(path,),
+            daemon=True
+        )
+        worker.start()
 
     open_button = ctk.CTkButton(
         buttons,
@@ -364,6 +499,7 @@ def run():
         hover_color="#E1E7F1",
         text_color=COLORS["text"],
         font=("Segoe UI", 12),
+        state="disabled",
         command=open_file
     )
     open_button.pack(side="left", padx=(0, 8))
@@ -384,6 +520,10 @@ def run():
 
     # Очистка интерфейса
     def clear():
+
+        # Очищаем историю результатов
+        results_history.clear()
+
         comment_field.delete("1.0", "end")
 
         result_text.configure(
@@ -391,8 +531,9 @@ def run():
             text_color=COLORS["muted"]
         )
 
-        for widget in table_rows.winfo_children():
-            widget.destroy()
+        # Удаляем строки таблицы без пересоздания виджетов.
+        for item_id in results_table.get_children():
+            results_table.delete(item_id)
 
         checked_count.configure(text="0")
         toxic_count.configure(text="0")
@@ -477,7 +618,7 @@ def run():
         sticky="nsew"
     )
     table_card.grid_columnconfigure(0, weight=1)
-    table_card.grid_rowconfigure(2, weight=1)
+    table_card.grid_rowconfigure(1, weight=1, minsize=170)
 
     table_title = ctk.CTkLabel(
         table_card,
@@ -493,84 +634,81 @@ def run():
         pady=(12, 8)
     )
 
-    # Отдельная область заголовков таблицы
-    table_header = ctk.CTkFrame(
-        table_card,
-        fg_color="#E7EDF8",
-        corner_radius=6
+    # Таблица результатов на ttk.Treeview рассчитана на большое количество строк.
+    table_style = ttk.Style(root)
+    table_style.theme_use("clam")
+    table_style.configure(
+        "Toxic.Treeview",
+        background="#F8FAFE",
+        fieldbackground="#F8FAFE",
+        foreground=COLORS["text"],
+        rowheight=32,
+        font=("Segoe UI", 10),
+        borderwidth=0
     )
-    table_header.grid(
-        row=1,
-        column=0,
-        sticky="ew",
-        padx=15,
-        pady=(0, 5)
+    table_style.configure(
+        "Toxic.Treeview.Heading",
+        background="#E7EDF8",
+        foreground=COLORS["text"],
+        font=("Segoe UI", 10, "bold"),
+        relief="flat",
+        padding=(6, 9)
+    )
+    table_style.map(
+        "Toxic.Treeview",
+        background=[("selected", "#DCE8FF")],
+        foreground=[("selected", COLORS["text"])]
+    )
+    table_style.map(
+        "Toxic.Treeview.Heading",
+        background=[("active", "#DCE5F4")]
     )
 
-    table_header.grid_columnconfigure(0, weight=0, minsize=45)
-    table_header.grid_columnconfigure(1, weight=1, minsize=200)
-    table_header.grid_columnconfigure(2, weight=0, minsize=120)
-    table_header.grid_columnconfigure(3, weight=0, minsize=130)
-
-    headers = ["№", "Текст", "Класс", "Вероятность"]
-
-    for column, header_text in enumerate(headers):
-        header_label = ctk.CTkLabel(
-            table_header,
-            text=header_text,
-            font=("Segoe UI", 11, "bold"),
-            text_color=COLORS["text"],
-            anchor="w" if column == 1 else "center"
-        )
-        header_label.grid(
-            row=0,
-            column=column,
-            sticky="ew",
-            padx=3,
-            pady=8
-        )
-
-    # Область строк с вертикальной прокруткой
-
-    # Область строк с вертикальной прокруткой
-    table_scroll = ctk.CTkScrollableFrame(
+    table_frame = ctk.CTkFrame(
         table_card,
         fg_color="#F8FAFE",
         corner_radius=8,
         border_width=1,
-        border_color=COLORS["border"],
-        height=100
+        border_color=COLORS["border"]
     )
-    table_scroll.grid(
-        row=2,
+    table_frame.grid(
+        row=1,
         column=0,
         sticky="nsew",
         padx=12,
         pady=(0, 12)
     )
+    table_frame.grid_rowconfigure(0, weight=1)
+    table_frame.grid_columnconfigure(0, weight=1)
 
-
-    table_scroll.grid_columnconfigure(0, weight=0, minsize=45)
-    table_scroll.grid_columnconfigure(1, weight=1, minsize=200)
-    table_scroll.grid_columnconfigure(2, weight=0, minsize=120)
-    table_scroll.grid_columnconfigure(3, weight=0, minsize=130)
-
-    # Контейнер для строк таблицы
-    table_rows = ctk.CTkFrame(
-        table_scroll,
-        fg_color="transparent"
+    results_table = ttk.Treeview(
+        table_frame,
+        columns=("number", "text", "class", "probability"),
+        show="headings",
+        style="Toxic.Treeview",
+        height=6
     )
-    table_rows.grid(
-        row=0,
-        column=0,
-        columnspan=4,
-        sticky="ew"
-    )
+    results_table.heading("number", text="№", anchor="center")
+    results_table.heading("text", text="Текст", anchor="w")
+    results_table.heading("class", text="Класс", anchor="center")
+    results_table.heading("probability", text="Вероятность", anchor="center")
 
-    table_rows.grid_columnconfigure(0, weight=0, minsize=45)
-    table_rows.grid_columnconfigure(1, weight=1, minsize=200)
-    table_rows.grid_columnconfigure(2, weight=0, minsize=120)
-    table_rows.grid_columnconfigure(3, weight=0, minsize=130)
+    results_table.column("number", width=55, minwidth=45, stretch=False, anchor="center")
+    results_table.column("text", width=620, minwidth=200, stretch=True, anchor="w")
+    results_table.column("class", width=130, minwidth=110, stretch=False, anchor="center")
+    results_table.column("probability", width=130, minwidth=110, stretch=False, anchor="center")
+
+    results_table.tag_configure("toxic", foreground=COLORS["danger"])
+    results_table.tag_configure("non_toxic", foreground="#168A5B")
+
+    table_scrollbar = ttk.Scrollbar(
+        table_frame,
+        orient="vertical",
+        command=results_table.yview
+    )
+    results_table.configure(yscrollcommand=table_scrollbar.set)
+    results_table.grid(row=0, column=0, sticky="nsew")
+    table_scrollbar.grid(row=0, column=1, sticky="ns")
 
     # Счётчики
     counters = ctk.CTkFrame(
@@ -644,6 +782,419 @@ def run():
         sticky="w",
         pady=(5, 0)
     )
+
+
+    # Обработка сообщений от потока загрузки модели
+    def check_model_queue():
+        nonlocal model_loading
+        try:
+            while True:
+                message = model_queue.get_nowait()
+                event = message[0]
+
+                if event == "progress":
+                    downloaded = message[1]
+                    total = message[2]
+
+                    if total > 0:
+                        progress = downloaded / total
+                        model_progress.set(progress)
+
+                        downloaded_mb = downloaded / (1024 ** 2)
+                        total_mb = total / (1024 ** 2)
+
+                        model_status.configure(
+                            text=(
+                                f"Загрузка модели: "
+                                f"{downloaded_mb:.1f} / {total_mb:.1f} МБ"
+                            ),
+                            text_color=COLORS["muted"]
+                        )
+
+                elif event == "ready":
+                    model_loading = False
+                    model_progress.set(1)
+                    retry_model_button.grid_remove()
+                    archive_model_button.grid_remove()
+
+                    model_indicator.configure(
+                        text_color="#16A36A"
+                    )
+
+                    model_status.configure(
+                        text="Модель готова к работе",
+                        text_color="#16A36A"
+                    )
+
+                    check_button.configure(state="normal")
+                    open_button.configure(state="normal")
+
+                    status.configure(
+                        text="●  Модель загружена. Можно проверять комментарии.",
+                        text_color="#16A36A"
+                    )
+
+                elif event == "error":
+                    model_loading = False
+                    model_progress.set(0)
+                    retry_model_button.grid()
+                    archive_model_button.grid()
+
+                    model_indicator.configure(
+                        text_color=COLORS["danger"]
+                    )
+
+                    model_status.configure(
+                        text="Ошибка загрузки модели",
+                        text_color=COLORS["danger"]
+                    )
+
+                    status.configure(
+                        text="●  Не удалось подготовить модель",
+                        text_color=COLORS["danger"]
+                    )
+
+                    messagebox.showerror(
+                        "Ошибка модели RuBERT 9.0",
+                        message[1]
+                    )
+
+        except queue.Empty:
+            pass
+
+        root.after(100, check_model_queue)
+
+    # Добавление результата в быструю таблицу Treeview.
+    def add_result_to_table(comment, result, source_row=None):
+        row_number = (
+            source_row if source_row is not None
+            else len(results_history)
+        )
+        is_toxic = result["is_toxic"]
+        class_text = "Токсичный" if is_toxic else "Не токсичный"
+        probability_text = f"{result['probability'] * 100:.1f}%"
+        tag = "toxic" if is_toxic else "non_toxic"
+
+        results_table.insert(
+            "",
+            "end",
+            values=(row_number, comment, class_text, probability_text),
+            tags=(tag,)
+        )
+
+        # Обработка результатов проверки комментариев
+    def check_prediction_queue():
+        processed_messages = 0
+        max_messages_per_tick = 4
+        try:
+            while processed_messages < max_messages_per_tick:
+                message = prediction_queue.get_nowait()
+                processed_messages += 1
+                event = message[0]
+
+                if event == "success":
+                    comment = message[1]
+                    result = message[2]
+
+                                        # Сохраняем результат в истории
+                    results_history.append({
+                        "source_row": None,
+                        "text": comment,
+                        "label": result["label"],
+                        "is_toxic": result["is_toxic"],
+                        "probability": result["probability"]
+                    })
+
+                    # Добавляем результат в таблицу
+                    add_result_to_table(comment, result)
+
+                    # Обновляем счётчики
+                    checked_count.configure(
+                        text=str(len(results_history))
+                    )
+
+                    toxic_total = sum(
+                        1 for item in results_history
+                        if item["is_toxic"]
+                    )
+
+                    toxic_count.configure(
+                        text=str(toxic_total)
+                    )
+
+                    is_toxic = result["is_toxic"]
+                    probability = result["probability"]
+
+                    if is_toxic:
+                        result_text.configure(
+                            text=(
+                                f"Обнаружен токсичный комментарий\n"
+                                f"Вероятность токсичности: {probability * 100:.1f}%"
+                            ),
+                            text_color=COLORS["danger"]
+                        )
+                    else:
+                        result_text.configure(
+                            text=(
+                                f"Комментарий не является токсичным\n"
+                                f"Вероятность токсичности: {probability * 100:.1f}%"
+                            ),
+                            text_color="#16A36A"
+                        )
+
+                    status.configure(
+                        text="●  Анализ комментария завершён",
+                        text_color="#16A36A"
+                    )
+
+                    check_button.configure(state="normal")
+                    open_button.configure(state="normal")
+                    clear_button.configure(state="normal")
+
+                elif event == "file_batch":
+                    batch_records = message[1]
+                    batch_predictions = message[2]
+                    total_records = message[3]
+
+                    for record, result in zip(batch_records, batch_predictions):
+                        comment = record["text"]
+                        source_row = record["source_row"]
+
+                        results_history.append({
+                            "source_row": source_row,
+                            "text": comment,
+                            "label": result["label"],
+                            "is_toxic": result["is_toxic"],
+                            "probability": result["probability"]
+                        })
+
+                        add_result_to_table(
+                            comment,
+                            result,
+                            source_row=source_row
+                        )
+
+                    checked_count.configure(text=str(len(results_history)))
+                    toxic_total = sum(
+                        1 for item in results_history
+                        if item["is_toxic"]
+                    )
+                    toxic_count.configure(text=str(toxic_total))
+                    processed_total = len(results_history)
+                    result_text.configure(
+                        text=(
+                            f"Обработка файла: {processed_total} из "
+                            f"{total_records} комментариев."
+                        ),
+                        text_color=COLORS["muted"]
+                    )
+                    status.configure(
+                        text=f"●  Проверено {processed_total} из {total_records}",
+                        text_color=COLORS["primary"]
+                    )
+
+                elif event == "file_done":
+                    total = message[1]
+                    skipped = message[2]
+                    file_path = message[3]
+                    selected_name = file_path.replace("\\\\", "/").split("/")[-1]
+
+                    skipped_count.configure(text=str(skipped))
+                    result_text.configure(
+                        text=(
+                            f"Обработка файла завершена. "
+                            f"Проверено комментариев: {total}."
+                        ),
+                        text_color="#16A36A"
+                    )
+                    status.configure(
+                        text=f"●  Файл обработан: {selected_name}",
+                        text_color="#16A36A"
+                    )
+
+                    check_button.configure(state="normal")
+                    open_button.configure(state="normal")
+                    clear_button.configure(state="normal")
+
+                elif event == "file_error":
+                    # Не оставляем частичные результаты неудачной обработки файла.
+                    results_history.clear()
+                    for item_id in results_table.get_children():
+                        results_table.delete(item_id)
+                    checked_count.configure(text="0")
+                    toxic_count.configure(text="0")
+                    skipped_count.configure(text="0")
+
+                    result_text.configure(
+                        text="Не удалось обработать файл.",
+                        text_color=COLORS["danger"]
+                    )
+                    status.configure(
+                        text="●  Ошибка обработки файла",
+                        text_color=COLORS["danger"]
+                    )
+
+                    check_button.configure(state="normal")
+                    open_button.configure(state="normal")
+                    clear_button.configure(state="normal")
+
+                    messagebox.showerror(
+                        "Ошибка обработки файла",
+                        message[1]
+                    )
+
+                elif event == "error":
+                    result_text.configure(
+                        text="Не удалось выполнить анализ.",
+                        text_color=COLORS["danger"]
+                    )
+
+                    status.configure(
+                        text="●  Ошибка анализа",
+                        text_color=COLORS["danger"]
+                    )
+
+                    check_button.configure(state="normal")
+                    open_button.configure(state="normal")
+                    clear_button.configure(state="normal")
+
+                    messagebox.showerror(
+                        "Ошибка анализа",
+                        message[1]
+                    )
+
+        except queue.Empty:
+            pass
+
+        # Ограничиваем объём работы за один проход, чтобы Tkinter
+        # успевал обрабатывать перерисовку окна и действия пользователя.
+        delay = 10 if not prediction_queue.empty() else 100
+        root.after(delay, check_prediction_queue)
+
+    model_loading = False
+
+        # Ручной выбор архива модели
+    def select_model_archive():
+        nonlocal model_loading
+
+        archive_path = filedialog.askopenfilename(
+            title="Выберите архив модели RuBERT 9.0",
+            filetypes=[
+                ("Архивы ZIP", "*.zip"),
+                ("Все файлы", "*.*")
+            ]
+        )
+
+        if archive_path:
+            if model_loading:
+                return
+
+            model_loading = True
+
+            model_status.configure(
+                text="Установка модели из архива...",
+                text_color=COLORS["muted"]
+            )
+
+            model_indicator.configure(
+                text_color=COLORS["primary"]
+            )
+
+            check_button.configure(state="disabled")
+
+            retry_model_button.grid_remove()
+            archive_model_button.grid_remove()
+
+            worker = threading.Thread(
+                target=load_model_worker,
+                args=(archive_path,),
+                daemon=True
+            )
+            worker.start()
+
+    # Запускаем загрузку модели в отдельном потоке
+    def start_model_loading():
+        nonlocal model_loading
+
+        if model_loading:
+            return
+
+        model_loading = True
+        retry_model_button.grid_remove()
+        archive_model_button.grid_remove()
+        model_status.configure(
+            text="Проверка и подготовка модели...",
+            text_color=COLORS["muted"]
+        )
+
+        model_indicator.configure(
+            text_color=COLORS["primary"]
+        )
+
+        check_button.configure(state="disabled")
+
+        worker = threading.Thread(
+            target=load_model_worker,
+            daemon=True
+        )
+        worker.start()
+
+    # Кнопка повторной загрузки модели
+    retry_model_button = ctk.CTkButton(
+        model_card,
+        text="Повторить загрузку",
+        width=160,
+        height=30,
+        corner_radius=8,
+        fg_color=COLORS["primary"],
+        hover_color=COLORS["primary_hover"],
+        font=("Segoe UI", 11, "bold"),
+        command=start_model_loading
+    )
+    archive_model_button = ctk.CTkButton(
+        model_card,
+        text="Выбрать архив",
+        width=130,
+        height=30,
+        corner_radius=8,
+        fg_color="#EEF2F8",
+        hover_color="#E1E7F1",
+        text_color=COLORS["text"],
+        font=("Segoe UI", 11),
+        command=select_model_archive
+    )
+    archive_model_button.grid(
+        row=3,
+        column=2,
+        sticky="w",
+        padx=(0, 18),
+        pady=(0, 12)
+    )
+
+    retry_model_button.grid(
+        row=3,
+        column=1,
+        sticky="w",
+        padx=(0, 18),
+        pady=(0, 12)
+    )
+    retry_model_button.grid_remove()
+    archive_model_button.grid_remove()
+
+    # Корректное закрытие приложения: фоновые потоки не обращаются к Tkinter.
+    def close_application():
+        if messagebox.askyesno(
+            "Выход из приложения",
+            "Вы действительно хотите закрыть приложение?"
+        ):
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", close_application)
+
+    # Начинаем проверку очередей и загрузку модели
+    check_model_queue()
+    check_prediction_queue()
+    start_model_loading()
 
     root.mainloop()
 
