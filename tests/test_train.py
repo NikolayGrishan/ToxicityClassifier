@@ -16,16 +16,20 @@ class TrainingTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "train.csv").write_text(
-                "text,toxic\nСпасибо друг,0\nОтлично,0\nТы хам,1\nГрубиян,1", encoding="utf8")
+                "text,toxic\nСпасибо друг,0\nСпасибо отлично,0\nТы хам,1\nГрубиян,1", encoding="utf8")
             (root / "validation.csv").write_text(
-                "text,toxic\nСпасибо уникально,0\nПросто хам,1", encoding="utf8")
+                "text,toxic\nСпасибо уникально,0\nПросто хам уникально,1", encoding="utf8")
             output = root / "models"
             train_models(root, output)
             self.assertEqual(len(pd.read_csv(output / "validation_metrics.csv")), 18)
             for name in ("classifier", "baseline"):
                 path = output / f"{name}.joblib"
                 bundle = joblib.load(path)
-                self.assertNotIn("уникально", bundle["pipeline"]["tfidf"].vocabulary_)
+                blocks = dict(bundle["pipeline"]["tfidf"].transformer_list)
+                self.assertIn("спасибо", blocks["word"].vocabulary_)
+                self.assertIn("спа", blocks["char"].vocabulary_)
+                self.assertNotIn("уникально", blocks["word"].vocabulary_)
+                self.assertNotIn("уни", blocks["char"].vocabulary_)
                 with patch.dict(os.environ, TOXIC_MODEL=str(path)):
                     result = predict("Спасибо")
                 self.assertEqual(result["label"], int(result["is_toxic"]))

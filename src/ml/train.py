@@ -9,10 +9,18 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, precision_recall_fscore_support
 from sklearn.naive_bayes import MultinomialNB
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
 from threadpoolctl import threadpool_limits
 
 from .data_loader import DATA_DIR, load_training_data
+
+
+def combined_tfidf(max_ngram):
+    """Объединить словесные и внутрисловные признаки с равным весом."""
+    return FeatureUnion([
+        ("word", TfidfVectorizer(ngram_range=(1, max_ngram))),
+        ("char", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=2)),
+    ])
 
 
 def candidates():
@@ -41,7 +49,7 @@ def train_models(directory, output):
     results, best = [], {}
     for n in (1, 2):
         # Одинаковые признаки для всех кандидатов внутри одной серии.
-        vectorizer = TfidfVectorizer(ngram_range=(1, n))
+        vectorizer = combined_tfidf(n)
         x_train = vectorizer.fit_transform(train.text)
         x_valid = vectorizer.transform(valid.text)
         for name, params, model in candidates():
