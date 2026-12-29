@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.ml.model_download import ensure_model, ModelError
 from src.ml.predict_v9 import predict, predict_many
 from src.app.file_reader import read_comments, FileReadError
+from src.app.exporter import export_results, ExportError
 
 
 COLORS = {
@@ -504,6 +505,39 @@ def run():
     )
     open_button.pack(side="left", padx=(0, 8))
 
+    # Сохранение текущих результатов в Excel.
+    def export_current_results():
+        if not results_history:
+            messagebox.showwarning(
+                "Нет результатов",
+                "Сначала выполните проверку комментариев или файла."
+            )
+            return
+
+        path = filedialog.asksaveasfilename(
+            title="Сохранить результаты в Excel",
+            defaultextension=".xlsx",
+            filetypes=[("Книга Excel", "*.xlsx")],
+            initialfile="toxicity_results.xlsx"
+        )
+        if not path:
+            return
+
+        try:
+            saved_path = export_results(results_history, path)
+        except (ExportError, OSError, ValueError) as error:
+            messagebox.showerror("Ошибка экспорта", str(error))
+            return
+
+        status.configure(
+            text=f"●  Результаты сохранены: {saved_path.name}",
+            text_color="#16A36A"
+        )
+        messagebox.showinfo(
+            "Экспорт завершён",
+            f"Результаты сохранены в файл:\n{saved_path}"
+        )
+
     export_button = ctk.CTkButton(
         buttons,
         text="Экспорт в Excel",
@@ -514,7 +548,8 @@ def run():
         hover_color="#E1E7F1",
         text_color=COLORS["text"],
         font=("Segoe UI", 12),
-        state="disabled"
+        state="disabled",
+        command=export_current_results
     )
     export_button.pack(side="left", padx=(0, 8))
 
@@ -907,6 +942,7 @@ def run():
 
                     # Добавляем результат в таблицу
                     add_result_to_table(comment, result)
+                    export_button.configure(state="normal")
 
                     # Обновляем счётчики
                     checked_count.configure(
@@ -1015,6 +1051,9 @@ def run():
                     check_button.configure(state="normal")
                     open_button.configure(state="normal")
                     clear_button.configure(state="normal")
+                    export_button.configure(
+                        state="normal" if results_history else "disabled"
+                    )
 
                 elif event == "file_error":
                     # Не оставляем частичные результаты неудачной обработки файла.
@@ -1024,6 +1063,7 @@ def run():
                     checked_count.configure(text="0")
                     toxic_count.configure(text="0")
                     skipped_count.configure(text="0")
+                    export_button.configure(state="disabled")
 
                     result_text.configure(
                         text="Не удалось обработать файл.",
