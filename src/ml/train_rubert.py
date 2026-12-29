@@ -11,6 +11,7 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
+from .address_pairs import generate_pairs
 from .data_loader import DATA_DIR, load_training_data
 
 MAX_LENGTH = 192
@@ -41,7 +42,7 @@ def evaluate(model, tokens, labels, pad_id):
     return dict(f1=2 * tp / max(1, 2 * tp + fp + fn), fp=fp, fn=fn)
 
 
-def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42):
+def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42, paired=False):
     if epochs < 1:
         raise ValueError("Нужна хотя бы одна эпоха")
     source = Path(pretrained).resolve(strict=True)
@@ -64,6 +65,12 @@ def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42):
     y = torch.tensor(training.toxic.tolist(), dtype=torch.long, device=device)
     valid = encode(tokenizer, validation.text, device)
     labels = torch.tensor(validation.toxic.tolist(), dtype=torch.long, device=device)
+    if paired:
+        pairs = generate_pairs([*training.text, *validation.text])
+        if not pairs:
+            raise ValueError("Нет независимых пар для обучения")
+        pair_x = encode(tokenizer, [t for a, b, _ in pairs for t in (a, b)], device)
+        pair_y = torch.tensor([label for _, _, label in pairs], device=device).repeat_interleave(2)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-5, weight_decay=0.01, fused=cuda)
     steps = epochs * ((len(y) + BATCH_SIZE - 1) // BATCH_SIZE)
     scheduler = get_linear_schedule_with_warmup(optimizer, steps // 10, steps)
@@ -73,11 +80,24 @@ def train(pretrained, output, data=DATA_DIR, epochs=3, seed=42):
     for epoch in range(1, epochs + 1):
         model.train()
         order = torch.randperm(len(y), device=device).split(BATCH_SIZE)
-        for ids in order:
+        if paired:
+            chunks = torch.tensor_split(torch.randperm(len(pairs), device=device), len(order))
+        for i, ids in enumerate(order):
             optimizer.zero_grad(set_to_none=True)
+            tokens, targets = x[ids], y[ids]
+            if paired and len(chunks[i]):
+                first = 2 * chunks[i]
+                indices = torch.stack((first, first + 1), dim=1).flatten()
+                tokens = torch.cat((tokens, pair_x[indices]))
+                targets = torch.cat((targets, pair_y[indices]))
             with torch.autocast(device.type, dtype=torch.bfloat16,
                                 enabled=cuda and torch.cuda.is_bf16_supported()):
-                loss = model(**inputs(x[ids], tokenizer.pad_token_id), labels=y[ids]).loss
+                result = model(**inputs(tokens, tokenizer.pad_token_id), labels=targets)
+                loss = result.loss
+                if len(tokens) > len(ids):
+                    # Штраф за изменение вероятности при добавлении местоимения.
+                    probs = result.logits[len(ids):].float().softmax(1)[:, 1].view(-1, 2)
+                    loss = loss + 2 * (probs[:, 0] - probs[:, 1]).square().sum() / len(targets)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -100,4 +120,5 @@ if __name__ == "__main__":
     parser.add_argument("--data", type=Path, default=DATA_DIR)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--paired", action="store_true", help="Добавить пары с местоимениями")
     train(**vars(parser.parse_args()))
