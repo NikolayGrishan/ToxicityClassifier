@@ -1,7 +1,11 @@
 import customtkinter as ctk
+from PIL import Image, ImageDraw
 
 import queue
 import threading
+import ctypes
+from ctypes import wintypes
+import sys
 from pathlib import Path
 
 from tkinter import filedialog, messagebox, ttk
@@ -144,15 +148,162 @@ def run():
 
     root = ctk.CTk()
     root.title("Toxic — интеллектуальная модерация")
-    root.geometry("1350x900+50+30")
-    root.minsize(1100, 750)
+    root.geometry("1350x932+50+30")
+    root.minsize(1100, 782)
     root.resizable(True, True)
     root.configure(fg_color=COLORS["background"])
+
+    # Убираем стандартную системную шапку: оставляем только нашу панель.
+    # Для окна без системной рамки используем overrideredirect.
+    def remove_native_titlebar():
+        try:
+            root.overrideredirect(True)
+            root.update_idletasks()
+        except Exception:
+            pass
+
+    # Корректное закрытие приложения с подтверждением.
+    # Определяем функцию до создания кнопки, которая её вызывает.
+    def close_application():
+        if messagebox.askyesno(
+            "Выход из приложения",
+            "Вы действительно хотите закрыть приложение?"
+        ):
+            root.destroy()
 
     # Основная сетка окна
     root.grid_columnconfigure(0, weight=0)
     root.grid_columnconfigure(1, weight=1)
-    root.grid_rowconfigure(0, weight=1)
+    root.grid_rowconfigure(0, weight=0)
+    root.grid_rowconfigure(1, weight=1)
+
+    # Собственная верхняя панель окна.
+    titlebar = ctk.CTkFrame(
+        root, height=32, corner_radius=0,
+        fg_color=COLORS["background"]
+    )
+    titlebar.grid(row=0, column=0, columnspan=2, sticky="ew")
+    titlebar.grid_propagate(False)
+    titlebar.grid_columnconfigure(1, weight=1)
+
+    # Синий фирменный блок слева вместо стандартного заголовка окна.
+    titlebar_brand = ctk.CTkFrame(
+        titlebar, width=214, height=32, corner_radius=0,
+        fg_color=COLORS["sidebar"]
+    )
+    titlebar_brand.grid(row=0, column=0, sticky="nsw")
+    titlebar_brand.grid_propagate(False)
+
+    # Для borderless-окна сохраняем обычный размер самостоятельно:
+    # это надёжнее, чем переключать overrideredirect и системное состояние zoomed.
+    window_state = {
+        "maximized": False,
+        "normal_geometry": None,
+    }
+
+    def minimize_window():
+        # На время сворачивания возвращаем системное оформление,
+        # чтобы Windows корректно убрала окно на панель задач.
+        root.overrideredirect(False)
+        root.iconify()
+
+    def restore_window(_event=None):
+        # После восстановления снова скрываем системную рамку.
+        if root.state() == "normal":
+            root.after(150, lambda: root.overrideredirect(True))
+
+    def toggle_maximize():
+        try:
+            if window_state["maximized"]:
+                if window_state["normal_geometry"]:
+                    root.geometry(window_state["normal_geometry"])
+                window_state["maximized"] = False
+                maximize_button.configure(text="□")
+            else:
+                root.update_idletasks()
+                window_state["normal_geometry"] = root.geometry()
+
+                # Получаем рабочую область Windows без панели задач.
+                rect = wintypes.RECT()
+                SPI_GETWORKAREA = 0x0030
+                user32 = ctypes.windll.user32
+                if user32.SystemParametersInfoW(
+                    SPI_GETWORKAREA, 0, ctypes.byref(rect), 0
+                ):
+                    width = rect.right - rect.left
+                    height = rect.bottom - rect.top
+                    x, y = rect.left, rect.top
+                else:
+                    width = root.winfo_screenwidth()
+                    height = root.winfo_screenheight()
+                    x, y = 0, 0
+
+                root.geometry(f"{width}x{height}+{x}+{y}")
+                window_state["maximized"] = True
+                maximize_button.configure(text="❐")
+        except Exception:
+            # При ошибке оставляем окно в текущем рабочем состоянии.
+            window_state["maximized"] = False
+
+    minimize_button = ctk.CTkButton(
+        titlebar, text="—", width=44, height=32, corner_radius=0,
+        fg_color="transparent", hover_color="#E1E7F1",
+        text_color=COLORS["text"], font=("Segoe UI", 12),
+        command=minimize_window
+    )
+    minimize_button.grid(row=0, column=2, sticky="ns")
+
+    maximize_button = ctk.CTkButton(
+        titlebar, text="□", width=44, height=32, corner_radius=0,
+        fg_color="transparent", hover_color="#E1E7F1",
+        text_color=COLORS["text"], font=("Segoe UI", 12),
+        command=toggle_maximize
+    )
+    maximize_button.grid(row=0, column=3, sticky="ns")
+
+    title_close_button = ctk.CTkButton(
+        titlebar, text="×", width=48, height=32, corner_radius=0,
+        fg_color="transparent", hover=False,
+        text_color=COLORS["text"],
+        font=("Segoe UI", 17), command=close_application
+    )
+    title_close_button.grid(row=0, column=4, sticky="ns")
+
+    # Явное управление hover-состоянием: красный фон и белый крестик.
+    title_close_button.bind(
+        "<Enter>",
+        lambda _event: title_close_button.configure(
+            fg_color=COLORS["danger"], text_color="#FFFFFF"
+        )
+    )
+    title_close_button.bind(
+        "<Leave>",
+        lambda _event: title_close_button.configure(
+            fg_color="transparent", text_color=COLORS["text"]
+        )
+    )
+
+    # Перетаскивание окна за верхнюю панель.
+    drag_state = {"x": 0, "y": 0}
+
+    def start_window_drag(event):
+        if window_state["maximized"]:
+            return
+        drag_state["x"] = event.x_root - root.winfo_x()
+        drag_state["y"] = event.y_root - root.winfo_y()
+
+    def move_window(event):
+        if window_state["maximized"]:
+            return
+        x = event.x_root - drag_state["x"]
+        y = event.y_root - drag_state["y"]
+        root.geometry(f"+{x}+{y}")
+
+    titlebar.bind("<Button-1>", start_window_drag)
+    titlebar.bind("<B1-Motion>", move_window)
+    titlebar_brand.bind("<Button-1>", start_window_drag)
+    titlebar_brand.bind("<B1-Motion>", move_window)
+    root.bind("<Map>", restore_window)
 
     # Боковая панель
     sidebar = ctk.CTkFrame(
@@ -161,7 +312,7 @@ def run():
         corner_radius=0,
         fg_color=COLORS["sidebar"]
     )
-    sidebar.grid(row=0, column=0, sticky="nsew")
+    sidebar.grid(row=1, column=0, sticky="nsew")
     sidebar.grid_propagate(False)
 
     logo = ctk.CTkLabel(
@@ -201,19 +352,6 @@ def run():
     )
     menu_button.pack(fill="x", padx=15, pady=4)
 
-    files_button = ctk.CTkButton(
-        sidebar,
-        text="  Проверка файлов",
-        anchor="w",
-        height=42,
-        corner_radius=9,
-        fg_color="transparent",
-        hover_color=COLORS["sidebar_hover"],
-        text_color="#C6D2EA",
-        font=("Segoe UI", 12)
-    )
-    files_button.pack(fill="x", padx=15, pady=4)
-
     # Нижняя часть боковой панели
     sidebar_bottom = ctk.CTkFrame(
         sidebar,
@@ -226,9 +364,40 @@ def run():
         pady=20
     )
 
+        # Создание белой иконки выхода
+    exit_icon_image = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+    exit_icon_draw = ImageDraw.Draw(exit_icon_image)
+
+    # Контур двери
+    exit_icon_draw.line(
+        [(4, 3), (4, 21), (14, 21), (14, 3), (4, 3)],
+        fill="#FFFFFF",
+        width=2
+    )
+
+    # Стрелка
+    exit_icon_draw.line(
+        [(10, 12), (21, 12), (17, 8)],
+        fill="#FFFFFF",
+        width=2
+    )
+    exit_icon_draw.line(
+        [(21, 12), (17, 16)],
+        fill="#FFFFFF",
+        width=2
+    )
+
+    exit_icon = ctk.CTkImage(
+        light_image=exit_icon_image,
+        dark_image=exit_icon_image,
+        size=(18, 18)
+    )
+
     exit_button = ctk.CTkButton(
         sidebar_bottom,
-        text="  ⏻   Выйти из приложения",
+        text="Выйти из приложения",
+        image=exit_icon,
+        compound="left",
         anchor="w",
         height=44,
         corner_radius=10,
@@ -238,7 +407,7 @@ def run():
         hover_color="#A83243",
         text_color="#FFFFFF",
         font=("Segoe UI", 12, "bold"),
-        command=root.destroy
+        command=close_application
     )
     exit_button.pack(fill="x", pady=(0, 18))
 
@@ -257,7 +426,7 @@ def run():
         fg_color="transparent"
     )
     content.grid(
-        row=0,
+        row=1,
         column=1,
         sticky="nsew",
         padx=30,
@@ -720,7 +889,14 @@ def run():
         foreground=COLORS["text"],
         rowheight=32,
         font=("Segoe UI", 10),
-        borderwidth=0
+        borderwidth=0,
+        relief="flat"
+    )
+    # Убираем стандартный внешний элемент рамки ttk.Treeview.
+    # Оставляем только область данных, чтобы таблица сливалась с карточкой.
+    table_style.layout(
+        "Toxic.Treeview",
+        [("Treeview.treearea", {"sticky": "nswe"})]
     )
     table_style.configure(
         "Toxic.Treeview.Heading",
@@ -744,8 +920,7 @@ def run():
         table_card,
         fg_color="#F8FAFE",
         corner_radius=8,
-        border_width=1,
-        border_color=COLORS["border"]
+        border_width=0
     )
     table_frame.grid(
         row=1,
@@ -777,10 +952,15 @@ def run():
     results_table.tag_configure("toxic", foreground=COLORS["danger"])
     results_table.tag_configure("non_toxic", foreground="#168A5B")
 
-    table_scrollbar = ttk.Scrollbar(
+    table_scrollbar = ctk.CTkScrollbar(
         table_frame,
-        orient="vertical",
-        command=results_table.yview
+        orientation="vertical",
+        command=results_table.yview,
+        width=12,
+        corner_radius=6,
+        fg_color="#F8FAFE",
+        button_color="#C5D0E0",
+        button_hover_color="#91A4C0"
     )
     results_table.configure(yscrollcommand=table_scrollbar.set)
     results_table.grid(row=0, column=0, sticky="nsew")
@@ -1279,15 +1459,10 @@ def run():
     retry_model_button.grid_remove()
     archive_model_button.grid_remove()
 
-    # Корректное закрытие приложения: фоновые потоки не обращаются к Tkinter.
-    def close_application():
-        if messagebox.askyesno(
-            "Выход из приложения",
-            "Вы действительно хотите закрыть приложение?"
-        ):
-            root.destroy()
-
     root.protocol("WM_DELETE_WINDOW", close_application)
+
+    # Убираем стандартную шапку после создания окна.
+    root.after(250, remove_native_titlebar)
 
     # Начинаем проверку очередей и загрузку модели
     check_model_queue()
