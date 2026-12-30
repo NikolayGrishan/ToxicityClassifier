@@ -1,3 +1,6 @@
+import os
+from tempfile import NamedTemporaryFile
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from pathlib import Path
 from typing import TypedDict
 
@@ -16,16 +19,54 @@ class ExportError(Exception):
     """Ошибка сохранения результатов в Excel."""
 
 
-def export_results(results: list[ExportRecord], file_path: str | Path) -> Path:
-    """Сохраняет результаты классификации в XLSX."""
+def destination(file_path, source=None):
+    path = Path(file_path)
+    if not path.name or path.name.endswith((".", " ")):
+        raise ExportError("Укажите имя файла.")
+    if not path.suffix:
+        path = path.with_suffix(".xlsx")
+    if path.suffix.lower() != ".xlsx":
+        raise ExportError("Выберите расширение .xlsx.")
+    if source:
+        original = Path(source)
+        if path.resolve() == original.resolve() or (
+            path.exists() and original.exists() and path.samefile(original)
+        ):
+            raise ExportError("Выберите другой файл, чтобы сохранить исходные данные.")
+    return path
+
+
+def export_results(results: list[ExportRecord], file_path: str | Path, *,
+                   source=None, overwrite=False) -> Path:
     if not results:
         raise ExportError("Нет результатов для экспорта.")
-
-    path = Path(file_path)
-    if path.suffix.lower() != ".xlsx":
-        path = path.with_suffix(".xlsx")
-
     workbook = Workbook()
+    temp = None
+    try:
+        path = destination(file_path, source)
+        _fill(workbook, results)
+        with NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as handle:
+            temp = Path(handle.name)
+        workbook.save(temp)
+        if overwrite:
+            temp.replace(path)
+        elif os.name == "nt":
+            temp.rename(path)
+        else:
+            # Создание без замены, даже если файл появился во время записи.
+            path.hardlink_to(temp)
+        return path
+    except ExportError:
+        raise
+    except Exception as error:
+        raise ExportError(f"Не удалось сохранить Excel-файл: {error}") from error
+    finally:
+        workbook.close()
+        if temp:
+            temp.unlink(missing_ok=True)
+
+
+def _fill(workbook, results):
     sheet = workbook.active
     sheet.title = "Результаты"
 
@@ -37,18 +78,24 @@ def export_results(results: list[ExportRecord], file_path: str | Path) -> Path:
         cell.fill = PatternFill("solid", fgColor="172554")
         cell.alignment = Alignment(vertical="center")
 
-    for record in results:
+    for number, record in enumerate(results, 2):
+        text = str(record["text"])
+        if len(text) > 32767 or ILLEGAL_CHARACTERS_RE.search(text):
+            raise ExportError(
+                f"Запись {number - 1} содержит больше 32 767 символов "
+                "или недопустимые управляющие символы. Файл не изменён."
+            )
         sheet.append([
             record.get("source_row"),
-            str(record["text"]),
+            text,
             int(record["label"]),
             float(record["probability"]),
         ])
         # Принудительно сохраняем пользовательский текст как строку,
         # даже если он начинается с '=' и похож на формулу Excel.
-        text_cell = sheet.cell(row=sheet.max_row, column=2)
+        text_cell = sheet.cell(row=number, column=2)
         text_cell.data_type = "s"
-        sheet.cell(row=sheet.max_row, column=4).number_format = "0.0%"
+        sheet.cell(row=number, column=4).number_format = "0.0%"
 
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
@@ -56,12 +103,3 @@ def export_results(results: list[ExportRecord], file_path: str | Path) -> Path:
     sheet.column_dimensions["B"].width = 80
     sheet.column_dimensions["C"].width = 12
     sheet.column_dimensions["D"].width = 16
-
-    try:
-        workbook.save(path)
-    except Exception as error:
-        raise ExportError(f"Не удалось сохранить Excel-файл: {error}") from error
-    finally:
-        workbook.close()
-
-    return path

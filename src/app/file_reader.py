@@ -67,9 +67,9 @@ def _read_txt(path: Path) -> FileReadResult:
 
     with path.open("r", encoding="utf-8-sig") as file:
         for row_number, line in enumerate(file, start=1):
-            value = line.strip()
+            value = line.rstrip("\r\n")
 
-            if not value:
+            if not value.strip():
                 skipped += 1
                 continue
 
@@ -91,19 +91,26 @@ def _read_csv(path: Path) -> FileReadResult:
         encoding="utf-8-sig",
         newline=""
     ) as file:
-        reader = csv.reader(file)
+        reader = csv.reader(file, strict=True)
 
-        headers = next(reader, None)
+        headers = next(_csv_rows(reader), None)
 
         if headers is None or "text" not in headers:
             raise FileReadError(
                 "В CSV-файле отсутствует обязательный столбец 'text'."
             )
 
+        if headers.count("text") != 1:
+            raise FileReadError("В заголовке должен быть ровно один столбец text.")
         text_column = headers.index("text")
 
-        for row_number, row in enumerate(reader, start=2):
-            if not row or text_column >= len(row):
+        for row_number, row in enumerate(_csv_rows(reader), start=2):
+            if row and len(row) != len(headers):
+                raise FileReadError(
+                    f"CSV, строка {reader.line_num}. Число полей не совпадает с заголовком. "
+                    "Заключите текст с запятыми в двойные кавычки."
+                )
+            if not row:
                 skipped += 1
                 continue
 
@@ -115,7 +122,7 @@ def _read_csv(path: Path) -> FileReadResult:
 
             records.append({
                 "source_row": row_number,
-                "text": value.strip()
+                "text": value
             })
 
     return {"records": records, "skipped": skipped}
@@ -136,7 +143,7 @@ def _read_xlsx(path: Path) -> FileReadResult:
     workbook = load_workbook(
         filename=path,
         read_only=True,
-        data_only=True
+        data_only=False
     )
 
     try:
@@ -156,13 +163,20 @@ def _read_xlsx(path: Path) -> FileReadResult:
                 "В XLSX-файле отсутствует столбец 'text' на первом листе."
             )
 
+        if headers.count("text") != 1:
+            raise FileReadError("В заголовке должен быть ровно один столбец text.")
         text_column = headers.index("text") + 1
 
         for row_number, row in enumerate(
-            sheet.iter_rows(min_row=2, values_only=True),
+            sheet.iter_rows(min_row=2, values_only=False),
             start=2
         ):
-            value = row[text_column - 1] if len(row) >= text_column else None
+            cell = row[text_column - 1] if len(row) >= text_column else None
+            if cell is not None and cell.data_type in ("f", "e"):
+                raise FileReadError(
+                    f"XLSX, строка {row_number}. Замените формулу или ошибку текстом."
+                )
+            value = cell.value if cell is not None else None
 
             if value is None or not str(value).strip():
                 skipped += 1
@@ -170,10 +184,19 @@ def _read_xlsx(path: Path) -> FileReadResult:
 
             records.append({
                 "source_row": row_number,
-                "text": str(value).strip()
+                "text": str(value)
             })
 
     finally:
         workbook.close()
 
     return {"records": records, "skipped": skipped}
+
+
+def _csv_rows(reader):
+    try:
+        yield from reader
+    except csv.Error as error:
+        raise FileReadError(
+            f"Ошибка CSV около строки {reader.line_num}. Проверьте кавычки и длину полей."
+        ) from error
